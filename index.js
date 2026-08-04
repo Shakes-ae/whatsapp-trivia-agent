@@ -316,7 +316,12 @@ async function handleMessage(sock, m) {
   }
 }
 
+let reconnectAttempts = 0;
+let reconnectTimer = null;
+let generation = 0;
+
 async function start() {
+  const gen = ++generation;
   const { state, saveCreds } = await useMultiFileAuthState("baileys-session");
   const sock = makeWASocket({
     auth: state,
@@ -335,6 +340,7 @@ async function start() {
     }
 
     if (connection === "open") {
+      reconnectAttempts = 0;
       console.log("Connected to WhatsApp.");
       (async () => {
         try {
@@ -366,8 +372,18 @@ async function start() {
         console.error("Logged out by WhatsApp. Delete the baileys-session folder and restart to re-link.");
         process.exit(1);
       }
-      console.warn("Connection closed — reconnecting...");
-      start();
+      if (gen !== generation) return; // stale socket — a newer connection attempt owns reconnection
+      const delay = Math.min(3000 * 2 ** reconnectAttempts, 60_000);
+      reconnectAttempts++;
+      console.warn(
+        `Connection closed (code ${code ?? "?"}: ${lastDisconnect?.error?.message || "unknown"}) — reconnecting in ${Math.round(delay / 1000)}s...`,
+      );
+      if (!reconnectTimer) {
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          start();
+        }, delay);
+      }
     }
   });
 
