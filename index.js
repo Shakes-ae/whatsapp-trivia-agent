@@ -1,7 +1,7 @@
 require("dotenv").config();
 const baileys = require("@whiskeysockets/baileys");
 const makeWASocket = baileys.default || baileys.makeWASocket;
-const { useMultiFileAuthState, DisconnectReason, downloadMediaMessage } = baileys;
+const { useMultiFileAuthState, DisconnectReason, downloadMediaMessage, fetchLatestBaileysVersion } = baileys;
 const qrcode = require("qrcode-terminal");
 const pino = require("pino");
 const Anthropic = require("@anthropic-ai/sdk");
@@ -323,7 +323,18 @@ let generation = 0;
 async function start() {
   const gen = ++generation;
   const { state, saveCreds } = await useMultiFileAuthState("baileys-session");
+
+  // WhatsApp rejects handshakes from outdated client versions (405) — fetch
+  // the current WA Web version at startup so the agent stays accepted.
+  let version;
+  try {
+    ({ version } = await fetchLatestBaileysVersion());
+  } catch (err) {
+    console.warn("Could not fetch latest WA version, using library default:", err.message);
+  }
+
   const sock = makeWASocket({
+    version,
     auth: state,
     logger,
     markOnlineOnConnect: false, // keep notifications on the agent phone
