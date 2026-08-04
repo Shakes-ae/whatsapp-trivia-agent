@@ -5,3 +5,4 @@ baileys-session/
 .wwebjs_cache/
 corrections.json
 questions.json
+lancedb/

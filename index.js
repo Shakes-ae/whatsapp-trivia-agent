@@ -7,6 +7,7 @@ const pino = require("pino");
 const Anthropic = require("@anthropic-ai/sdk");
 const { SYSTEM_PROMPT } = require("./prompt");
 const { addCorrection, findCorrection, correctionsPromptBlock, count } = require("./memory");
+const { ragEnabled, retrieveContext, indexCorrection } = require("./rag");
 
 const { ANTHROPIC_API_KEY, OWNER_NUMBER } = process.env;
 // Comma-separated list of group names to watch (WATCH_GROUP_NAME also accepted)
@@ -110,6 +111,7 @@ async function handleOwnerCommand(sock, m, text) {
     const match = quotedText.match(/\*Q:\* (.+)/);
     if (match && answer) {
       addCorrection(match[1].trim(), answer);
+      indexCorrection(match[1].trim(), answer);
       await sock.sendMessage(ownerSendJid, {
         text: `📌 Noted. I'll answer "${answer}" next time. (${count()} corrections saved)`,
       });
@@ -127,6 +129,7 @@ async function handleOwnerCommand(sock, m, text) {
     const eq = rest.indexOf("=");
     if (eq > 0) {
       addCorrection(rest.slice(0, eq).trim(), rest.slice(eq + 1).trim());
+      indexCorrection(rest.slice(0, eq).trim(), rest.slice(eq + 1).trim());
       await sock.sendMessage(ownerSendJid, { text: `📌 Learned. (${count()} corrections saved)` });
     } else {
       await sock.sendMessage(ownerSendJid, { text: "Format: learn: <question> = <answer>" });
@@ -175,6 +178,7 @@ async function handleGroupMessage(sock, m, jid) {
     }
     if (winner && winner !== state.lastQ.text && winner.length <= 200 && !winner.includes("?")) {
       addCorrection(state.lastQ.text, winner);
+      indexCorrection(state.lastQ.text, winner);
       const bot = state.lastQ.botAnswer;
       const agrees = bot && (normLite(bot).includes(normLite(winner)) || normLite(winner).includes(normLite(bot)));
       console.log(`  [learned] "${state.lastQ.text.slice(0, 60)}" -> "${winner.slice(0, 60)}"`);
@@ -232,11 +236,15 @@ async function handleGroupMessage(sock, m, jid) {
     }
     content.push({ type: "text", text: text || "Answer this picture-based question." });
 
+    // Retrieval: verified facts + similar past corrections from the vector
+    // store (no-op when VOYAGE_API_KEY isn't configured or nothing matches)
+    const ragContext = text ? await retrieveContext(text) : "";
+
     // Haiku 4.5: fastest model, ideal for short factual recall.
     const response = await anthropic.messages.create({
       model: "claude-haiku-4-5",
       max_tokens: 1024,
-      system: SYSTEM_PROMPT + correctionsPromptBlock(),
+      system: SYSTEM_PROMPT + (ragContext || correctionsPromptBlock()),
       messages: [{ role: "user", content }],
     });
 

@@ -31,6 +31,13 @@ nano .env          # fill in API key, group name, recipient number
 npm install
 ```
 
+Optional (retrieval/RAG): set `VOYAGE_API_KEY` in `.env`, then build the
+vector store — and re-run this after editing `knowledge/` files:
+
+```bash
+node ingest.js
+```
+
 ## 4. First run — scan the QR over SSH
 
 ```bash

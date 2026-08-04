@@ -22,19 +22,26 @@ phone"?
   itself; no server access needed day-to-day
 - **Self-improving** — learns corrections three ways: manual commands,
   and automatically from the chat's own answer reveals (see Learning)
+- **Retrieval-augmented** — grounds answers in a local vector store of
+  verified facts (covering events past the model's training cutoff) and
+  semantically similar past corrections (see Retrieval)
 - **Domain-tuned prompting** — currently configured for football Q&A;
   the system prompt in `prompt.js` is easily swapped for any Q&A domain
 
 ## Architecture
 
 ```
-                        ┌─────────────────────────────────────────────┐
-                        │                 VPS (pm2)                   │
-WhatsApp groups ──────> │  Baileys socket ──> filters ──> Claude API  │
-                        │       │                │        (Haiku 4.5) │
-                        │       │          corrections.json           │
-                        │       │           (learning store)          │
-                        └───────┼─────────────────────────────────────┘
+                        ┌─────────────────────────────────────────────────┐
+                        │                    VPS (pm2)                    │
+WhatsApp groups ──────> │  Baileys socket ──> filters ──────> Claude API  │
+                        │       │                 ^           (Haiku 4.5) │
+                        │       │        context  │                       │
+                        │       │      ┌──────────┴──────────┐            │
+                        │       │      │ LanceDB vector store│            │
+                        │       │      │ facts + corrections │            │
+                        │       │      │ (Voyage embeddings) │            │
+                        │       │      └─────────────────────┘            │
+                        └───────┼─────────────────────────────────────────┘
                                 v
                         recipient DM (answers, notifications, commands)
 ```
@@ -56,12 +63,21 @@ WhatsApp groups ──────> │  Baileys socket ──> filters ──> 
 - **Learning store**: `corrections.json` persists question→answer pairs.
   Exact repeats are answered from memory with zero API latency (tagged 📌);
   reworded repeats are handled by injecting corrections into the prompt.
+- **Retrieval**: per question, the agent embeds the query (Voyage AI),
+  searches an embedded LanceDB vector store (cosine similarity) for
+  relevant verified facts and semantically similar past corrections, and
+  injects only what clears a distance threshold. Retrieval failures never
+  block answering — the agent degrades to prompt-only mode.
 
 ## Stack
 
 - [Baileys](https://github.com/WhiskeySockets/Baileys) — WhatsApp Web
   protocol client (Node.js, WebSocket-based — no browser)
 - Anthropic Claude API (Haiku 4.5) — fast multimodal inference
+- [Voyage AI](https://www.voyageai.com/) — embeddings (Anthropic's
+  recommended embeddings provider)
+- [LanceDB](https://lancedb.com/) — embedded vector store (in-process,
+  no separate database service)
 - Node.js, [pm2](https://pm2.keymetrics.io/) for process management in
   production
 
@@ -134,15 +150,39 @@ Corrections persist in `corrections.json`. When a saved question repeats
 exactly, the agent answers instantly from memory (tagged 📌, no API call);
 reworded repeats are handled by injecting corrections into Claude's prompt.
 
+## Retrieval (RAG)
+
+The agent's weak spot is the model's training cutoff — recent seasons,
+transfers, and tournaments. The fix is a small retrieval pipeline:
+
+1. **Knowledge base**: drop facts into `knowledge/*.md` — one
+   self-contained statement per paragraph (each paragraph becomes one
+   retrieval chunk). Seed files cover the 2024-25 European season,
+   recent Manchester United history, and World Cup reference data.
+2. **Ingest**: `node ingest.js` chunks, embeds (Voyage), and writes the
+   vectors to LanceDB. It also builds a semantic index over saved
+   corrections. Re-run after editing knowledge files; new corrections
+   are indexed live as they happen.
+3. **Retrieve**: each question is embedded and the top matching facts and
+   corrections (cosine-thresholded) are injected into the system prompt.
+
+Setup: set `VOYAGE_API_KEY` in `.env` (free tier at
+https://dash.voyageai.com), then `node ingest.js`. Without the key the
+agent runs exactly as before — retrieval is feature-flagged.
+
 ## Measuring accuracy
 
 `eval.js` benchmarks the agent's prompt + model against questions with known
 answers, using a second Claude call as the grader:
 
 ```
-node eval.js                    # evaluate the default model (Haiku 4.5)
+node eval.js                    # default model, retrieval on if configured
+node eval.js --no-rag           # baseline without retrieval
 node eval.js claude-opus-4-8    # compare against a stronger model
 ```
+
+Running with and without `--no-rag` on the same question set measures
+exactly what retrieval buys you (accuracy delta and latency cost).
 
 Add your own question set as `questions.json` (same format as
 `questions.example.json`) — real questions from the chat you watch make the

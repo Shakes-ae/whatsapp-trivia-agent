@@ -1,8 +1,10 @@
 // Accuracy benchmark: runs a set of questions with known answers through the
-// same prompt the live agent uses, then has Claude grade each response.
+// same prompt (and retrieval pipeline) the live agent uses, then has Claude
+// grade each response.
 //
-//   node eval.js                     -> evaluates the default model (claude-haiku-4-5)
-//   node eval.js claude-opus-4-8     -> evaluates another model for comparison
+//   node eval.js                     -> default model, RAG on if configured
+//   node eval.js --no-rag            -> same model without retrieval (baseline)
+//   node eval.js claude-opus-4-8     -> evaluate another model for comparison
 //
 // Questions come from questions.json if present, else questions.example.json.
 // Format: [{ "question": "...", "answer": "expected answer" }, ...]
@@ -10,9 +12,13 @@ require("dotenv").config();
 const fs = require("fs");
 const Anthropic = require("@anthropic-ai/sdk");
 const { SYSTEM_PROMPT } = require("./prompt");
+const { ragEnabled, retrieveContext } = require("./rag");
 
-const MODEL = process.argv[2] || "claude-haiku-4-5";
+const args = process.argv.slice(2);
+const NO_RAG = args.includes("--no-rag");
+const MODEL = args.find((a) => !a.startsWith("--")) || "claude-haiku-4-5";
 const JUDGE_MODEL = "claude-haiku-4-5";
+const useRag = !NO_RAG && ragEnabled();
 
 const file = fs.existsSync("questions.json") ? "questions.json" : "questions.example.json";
 const questions = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -39,13 +45,16 @@ async function ask(model, system, userText, maxTokens) {
 }
 
 async function main() {
-  console.log(`Evaluating ${MODEL} on ${questions.length} questions from ${file}\n`);
+  console.log(
+    `Evaluating ${MODEL} on ${questions.length} questions from ${file} (RAG: ${useRag ? "on" : "off"})\n`,
+  );
   let correct = 0;
   let totalSeconds = 0;
 
   for (const [i, q] of questions.entries()) {
     const started = Date.now();
-    const answer = await ask(MODEL, SYSTEM_PROMPT, q.question, 1024);
+    const ragContext = useRag ? await retrieveContext(q.question) : "";
+    const answer = await ask(MODEL, SYSTEM_PROMPT + ragContext, q.question, 1024);
     const seconds = (Date.now() - started) / 1000;
     totalSeconds += seconds;
 
